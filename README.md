@@ -1,0 +1,83 @@
+# Shelf Truth
+
+A Telegraph Provider for **`LIVE_SHELF_PRICE_GENERAL`** and **`SKU_IN_STOCK_GENERAL`** that reads the store's own product
+data and resolves the **exact variant** before it answers.
+
+Built because the existing answers were wrong in the way that hurts a purchase agent most: for the 8GB Raspberry Pi 5
+(GBP 168.00, variant URL given) a routed Provider answered GBP 43.20, the price of the 1GB variant
+([telegraphprotocol/bounties#239](https://github.com/telegraphprotocol/bounties/issues/239)). Shelf Truth answers GBP 168.00 for that
+request, and for "Raspberry Pi 5" with no size it refuses and lists the five variants instead of picking one.
+
+## What it reads
+
+1. **Shopify stores** (a large share of small and mid-size online shops): `/products/<handle>.js` gives every variant with its
+   price, availability and SKU; `/cart.js` gives the store currency. Names are matched against the store's catalogue
+   (`/products.json`, cached for 6 hours) and SKUs are looked up exactly.
+2. **Any product page with schema.org `Product` offers** (JSON-LD): price, currency, availability, SKU.
+
+Rules that decide an answer:
+
+| Request | Answer |
+|---|---|
+| URL with `?variant=<id>` | that variant |
+| exact SKU (e.g. `SC1432`) | the variant with that SKU |
+| name with a spec (`Raspberry Pi 5 8GB`, `8 GB`, `500 ml`) | the variant carrying that spec; every other word of the name must be in the product title |
+| name, variants differ only in options such as colour or headers | the default variant, confidence 0.6, the alternatives named in `reason` |
+| name, variants differ in a spec the request does not give | **HTTP 422**, no price, the variant list in the body |
+| a store name without a domain (`Tesco`) | HTTP 422: give the domain or a product URL |
+
+A refusal is HTTP 422 so the caller is not charged for an empty answer and the network can fall back to another Provider.
+
+## API
+
+```
+POST /v1/shelf-price   {"product": "<URL | name with variant | SKU>", "store": "thepihut.com"}
+POST /v1/stock         {"sku": "<SKU | URL | name with variant>", "retailer": "thepihut.com"}
+GET  /health
+```
+
+Example (live data, 26 Nov 2026):
+
+```json
+POST /v1/shelf-price {"product":"Raspberry Pi 5 8GB","store":"thepihut.com"}
+{"price":168,"currency":"GBP","product":"Raspberry Pi 5 (8GB)","store":"thepihut.com","date":"2026-11-26",
+ "sku":"SC1432","variant_id":"42531604955331","in_stock":true,"confidence":0.8,
+ "reason":"Read from the store's own product data (shopify product json); variant \"8GB\" matches the request.",
+ "source_url":"https://thepihut.com/products/raspberry-pi-5?variant=42531604955331"}
+```
+
+Every answer carries `source_url`, so anyone can check it against the store.
+
+## Checked by hand (26 Nov 2026)
+
+| Request | Shelf Truth | Store |
+|---|---|---|
+| thepihut.com, Pi 5 8GB variant URL | GBP 168.00, in stock | GBP 168.00 |
+| thepihut.com, "Raspberry Pi 5 8GB" | GBP 168.00 (SC1432) | GBP 168.00 |
+| thepihut.com, "Raspberry Pi 5" | 422: 5 variants (1GB … 16GB) | from GBP 43.20 |
+| thepihut.com, SKU SC1432 | in stock, GBP 168.00 | in stock |
+| thepihut.com, "Raspberry Pi 5 1GB" | out of stock, GBP 43.20 | sold out |
+| shop.pimoroni.com, "Raspberry Pi 5 4GB" | GBP 88.00, out of stock | GBP 88.00 |
+| thepihut.com, "Raspberry Pi Pico 2" | GBP 4.80 (Without Headers, confidence 0.6) | GBP 4.80 / 6.00 with headers |
+| adafruit.com product 5543 (JSON-LD) | USD 19.95, in stock | USD 19.95 |
+| "Milk 1L" at "Tesco" | 422: no domain | — |
+
+Before this, a name-only match picked "NVMe Base for Raspberry Pi 5" for "Raspberry Pi 5 4GB" and "Breadboard Kit for Raspberry Pi Pico"
+for "Raspberry Pi Pico 2"; both are now refused by the rules above and covered by tests.
+
+## Run it
+
+```bash
+node server.mjs            # 127.0.0.1:8790, no dependencies, Node 20+
+npm test                   # offline tests of variant resolution
+```
+
+`shelf-truth.yaml` is the Telegraph miner YAML (served through an HTTPS tunnel to this process).
+
+## Limits
+
+- Big retailers that block automated reads or render prices only in JavaScript are not covered; it answers 422 rather than guess.
+- Quantity is always null: stores do not publish it.
+- Prices are the store's list price for the variant, without basket discounts, shipping or tax changes at checkout.
+
+MIT licensed.

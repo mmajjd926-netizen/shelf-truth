@@ -1,0 +1,63 @@
+version: "1"
+kind: miner
+id: 7310457
+slug: shelf-truth
+protocol: generic
+name: Shelf Truth (store-verified price and stock)
+description: >-
+  Shelf price and stock read from the store's own product data, with the exact variant resolved.
+  Covers Shopify stores (product JSON per variant: price, currency, availability, SKU) and any product page
+  that publishes schema.org Product offers. Give a product URL (a ?variant= id is honoured), or a name plus the
+  store's domain, or a SKU. When the request does not say which variant (1GB or 8GB, 500 ml or 1 l), it answers
+  null with the list of variants instead of guessing.
+base_url: https://formation-executed-thursday-employers.trycloudflare.com
+endpoints:
+  - path: /shelf-price
+    external_path: /v1/shelf-price
+    method: POST
+    description: >-
+      Current shelf price of one product variant at one online store, read from the store's own product data.
+      Returns price (major currency units), ISO currency, the resolved product and variant name, store domain,
+      observation date, SKU, variant id, in-stock flag, confidence and the source URL.
+    intents: [LIVE_SHELF_PRICE_GENERAL]
+    params:
+      body:
+        required:
+          - name: product
+            type: string
+            intents: ["*"]
+            description: "Product URL (best, may include ?variant=<id>), or product name with the variant spelled out (e.g. 'Raspberry Pi 5 8GB'), or a SKU."
+          - name: store
+            type: string
+            intents: ["*"]
+            description: "Store domain, e.g. thepihut.com. Store names without a domain cannot be resolved."
+  - path: /stock
+    external_path: /v1/stock
+    method: POST
+    description: >-
+      Whether one product variant is in stock at one online store, read from the store's own availability data.
+      Accepts an exact SKU (e.g. SC1432), a product URL, or a product name with the variant. Returns in_stock,
+      the resolved product, SKU, price, confidence and source URL. Quantity is null because stores do not publish it.
+    intents: [SKU_IN_STOCK_GENERAL]
+    params:
+      body:
+        required:
+          - name: sku
+            type: string
+            intents: ["*"]
+            description: "Exact SKU, product URL, or product name with the variant."
+          - name: retailer
+            type: string
+            intents: ["*"]
+            description: "Store domain, e.g. thepihut.com."
+errors:
+  message_path: error
+semantics:
+  signal_mapping:
+    confidence_field: confidence
+    reason_field: reason
+  supported_intents:
+    - LIVE_SHELF_PRICE_GENERAL
+    - SKU_IN_STOCK_GENERAL
+docs:
+  repository: https://github.com/mmajjd926-netizen/shelf-truth
