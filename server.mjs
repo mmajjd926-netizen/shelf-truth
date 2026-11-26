@@ -108,17 +108,22 @@ async function shopifyBySku(origin, sku) {
 async function catalogue(origin) {
   let cat = catalogues.get(origin);
   if (cat && Date.now() - cat.t < 6 * 3600e3) return cat;
+  // A store that rate-limits us (HTTP 429) part-way keeps what we already read, but only for 10 minutes,
+  // so the catalogue is completed on a later request instead of staying short for 6 hours.
   const bySku = new Map(), items = [];
+  let complete = true;
   for (let page = 1; page <= 40; page++) {
-    let j; try { j = await get(`${origin}/products.json?limit=250&page=${page}`, { json: true }); } catch { break; }
+    let j; try { j = await get(`${origin}/products.json?limit=250&page=${page}`, { json: true }); } catch { complete = false; break; }
     const ps = j?.products || []; if (!ps.length) break;
     for (const p of ps) {
       items.push({ handle: p.handle, title: p.title, variants: (p.variants || []).map(v => `${v.title} ${v.sku || ''}`).join(' ') });
       for (const v of p.variants || []) if (v.sku) bySku.set(String(v.sku).toLowerCase(), p.handle);
     }
     if (ps.length < 250) break;
+    await new Promise(r => setTimeout(r, 400));   // be gentle with the store
   }
-  cat = { t: Date.now(), bySku, items }; catalogues.set(origin, cat);
+  cat = { t: complete ? Date.now() : Date.now() - 6 * 3600e3 + 10 * 60e3, bySku, items, complete };
+  if (items.length || complete) catalogues.set(origin, cat);
   return cat;
 }
 
