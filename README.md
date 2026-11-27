@@ -39,8 +39,14 @@ published policy (Shopify serves it as JSON at `/policies/refund-policy.json`; o
 returns pages), never from a general idea of what shops usually allow.
 
 ```
-POST /v1/return-policy {"store": "allbirds.com", "question": "delivered 40 days ago, opened, changed my mind"}
+POST /v1/return-policy {"retailer": "allbirds.com"}
+POST /v1/return-policy {"retailer": "allbirds.com", "question": "delivered 40 days ago, opened, changed my mind"}
 ```
+
+Through Telegraph the Intent takes only `retailer` and the answer is `retailer`, `return_window_days`, `conditions`,
+`verified`, `sources`: `conditions` starts with summary lines (`Return window: 15 calendar days from delivery`,
+`Return shipping paid by: customer`, `Restocking fee: none stated in the policy`) followed by the quoted policy sentences.
+Called directly with a `question`, it also answers `returnable` for that order.
 
 It finds the return window and what it counts from (delivery or purchase), a separate window for faulty items, working
 days vs calendar days, unused/unopened conditions, restocking and flat return fees, who pays return postage, and
@@ -67,7 +73,7 @@ Offline tests run on these real policies (`test/fixtures/`).
 ```
 POST /v1/shelf-price   {"product": "<URL | name with variant | SKU>", "store": "thepihut.com"}
 POST /v1/stock         {"sku": "<SKU | URL | name with variant>", "retailer": "thepihut.com"}
-POST /v1/return-policy {"store": "allbirds.com", "question": "<delivered N days ago / on YYYY-MM-DD, opened or unused, faulty or change of mind>"}
+POST /v1/return-policy {"retailer": "allbirds.com", "question": "<optional: delivered N days ago / on YYYY-MM-DD, opened or unused, faulty or change of mind>"}
 GET  /health
 ```
 

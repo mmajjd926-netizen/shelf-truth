@@ -54,24 +54,20 @@ endpoints:
     external_path: /v1/return-policy
     method: POST
     description: >-
-      Whether an order can still be returned under the merchant's own published return policy, and at what cost.
-      Reads the store's refund policy (Shopify /policies/refund-policy, or the store's returns page), finds the
-      return window and what it counts from (delivery or purchase), separate windows for faulty items, unused or
-      unopened conditions, restocking or return fees, who pays return shipping and no-returns rules. Returns
-      returnable (true, false, or null when the question or the policy leaves it open), window days, days remaining,
-      fees, and the exact policy sentences each answer rests on, with the policy URL and its last-updated date.
+      The merchant's own published return policy, read and quoted. Reads the store's refund policy (Shopify
+      /policies/refund-policy, or the store's returns page) and returns return_window_days with what it counts from
+      (delivery or purchase), and conditions: summary lines (window, separate window for faulty items, restocking
+      or flat return fee, who pays return shipping, no change-of-mind returns) followed by the exact policy
+      sentences they come from. verified is true only when the window or a no-returns rule was read from the
+      store's policy; sources is the policy URL.
     intents: [RETURN_POLICY_VERIFY_GENERAL]
     params:
       body:
         required:
-          - name: store
+          - name: retailer
             type: string
             intents: ["*"]
             description: "Merchant domain, e.g. allbirds.com. Store names without a domain cannot be resolved."
-          - name: question
-            type: string
-            intents: ["*"]
-            description: "The order context in plain words: how long ago it was delivered (or a delivery date), opened or unused, faulty or change of mind. E.g. 'delivered 40 days ago, opened, changed my mind'."
 errors:
   message_path: error
 semantics:

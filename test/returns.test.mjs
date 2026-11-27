@@ -55,3 +55,13 @@ test('no-returns policy and flat return fee', () => {
   const d = decide(g, readQuestion('delivered 20 days ago'));
   assert.equal(d.returnable, true); assert.equal(d.return_fee, '9.95 USD'); assert.match(d.reason, /9.95 USD return fee/);
 });
+test('canonical answer fields for a retailer-only request', async () => {
+  const body = fs.readFileSync(new URL('./fixtures/refund-thepihut.com.json', import.meta.url), 'utf8');
+  const [code, out] = await returnPolicy({ retailer: 'thepihut.com' }, { get: async () => JSON.parse(body), storeOrigin: s => 'https://' + s });
+  assert.equal(code, 200); assert.equal(out.retailer, 'thepihut.com'); assert.equal(out.verified, true);
+  assert.deepEqual(out.sources, ['https://thepihut.com/policies/refund-policy']);
+  assert.equal(out.return_window_days, 7);
+  assert.match(out.conditions[0], /7 working days from delivery/);
+  assert.ok(out.conditions.some(c => /Faulty or damaged items: 28/.test(c)));
+  assert.ok(out.conditions.some(c => /^Policy: "/.test(c)));
+});

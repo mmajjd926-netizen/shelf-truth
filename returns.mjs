@@ -173,12 +173,29 @@ export async function returnPolicy(body, { get, storeOrigin }) {
   const origin = storeOrigin(store, isUrlLike(question) ? question : null);
   const observed_at = new Date().toISOString();
   const base = { store: store || null, question: question || null, observed_at };
-  if (!origin) return [422, { ...base, returnable: null, confidence: 0, error: `cannot locate the merchant "${store}": give its domain (e.g. allbirds.com)`, reason: `cannot locate the merchant "${store}": give its domain (e.g. allbirds.com)` }];
+  if (!origin) return [422, { ...base, retailer: store || null, verified: false, sources: [], returnable: null, confidence: 0, error: `cannot locate the merchant "${store}": give its domain (e.g. allbirds.com)`, reason: `cannot locate the merchant "${store}": give its domain (e.g. allbirds.com)` }];
   const pol = await fetchPolicy(origin, get);
-  if (!pol) return [422, { ...base, returnable: null, confidence: 0, error: `no published return policy found at ${new URL(origin).host}`, reason: `no published return policy found at ${new URL(origin).host}` }];
+  if (!pol) return [422, { ...base, retailer: new URL(origin).host, verified: false, sources: [], returnable: null, confidence: 0, error: `no published return policy found at ${new URL(origin).host}`, reason: `no published return policy found at ${new URL(origin).host}` }];
   const q = readQuestion(question);
-  const d = decide(facts(pol.text), q);
-  return [200, { ...base, store: new URL(origin).host, ...d, item: { days_since: q.days, counted_from: q.since, opened: q.opened, faulty: q.faulty },
+  const f = facts(pol.text);
+  const d = decide(f, q);
+  const host = new URL(origin).host;
+  // Telegraph's canonical answer for this Intent is { retailer, return_window_days, conditions, verified, sources }:
+  // conditions carries the summary lines first, then the policy sentences they come from.
+  const fw = f.windows.filter(w => w.faulty).sort((a, b) => b.calendar_days - a.calendar_days)[0];
+  const summary = [
+    f.no_returns.length ? 'No change-of-mind returns: only damaged or faulty items' : null,
+    d.return_window_days != null ? `Return window: ${d.return_window_days} ${d.window_unit}${d.window_counts_from ? ` from ${d.window_counts_from}` : ''}` : null,
+    fw && !q.faulty && fw.days !== d.return_window_days ? `Faulty or damaged items: ${fw.days} ${fw.working ? 'working' : 'calendar'} days` : null,
+    d.return_fee ? `Return fee: ${d.return_fee}, deducted from the refund` : null,
+    `Restocking fee: ${d.restocking_fee || 'none stated in the policy'}`,
+    d.return_shipping_paid_by ? `Return shipping paid by: ${d.return_shipping_paid_by}` : null,
+    d.returnable != null && question ? `For this order: ${d.returnable ? 'returnable' : 'not returnable'} (${d.reason.split(';')[0]})` : null,
+  ].filter(Boolean);
+  const verified = d.return_window_days != null || f.no_returns.length > 0;
+  return [200, { ...base, retailer: host, store: host, ...d,
+    conditions: [...summary, ...[...d.evidence, ...d.conditions].filter((x, i, a) => a.indexOf(x) === i).map(x => `Policy: "${x}"`)].slice(0, 12),
+    verified, sources: [pol.url], item: { days_since: q.days, counted_from: q.since, opened: q.opened, faulty: q.faulty },
     policy_url: pol.url, policy_updated_at: pol.updated_at, method: pol.method }];
 }
 const isUrlLike = s => /^https?:\/\//i.test(String(s || '').trim());
