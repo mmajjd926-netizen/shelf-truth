@@ -8,6 +8,7 @@
 //
 //   PORT=8790 node server.mjs
 import http from 'node:http';
+import { returnPolicy } from './returns.mjs';
 
 const PORT = Number(process.env.PORT || 8790);
 const UA = 'Mozilla/5.0 (compatible; ShelfTruth/1.0; +https://github.com/mmajjd926-netizen/shelf-truth)';
@@ -299,12 +300,12 @@ async function stock(body) {
 }
 
 // ---------- HTTP ----------
-const routes = { '/v1/shelf-price': shelfPrice, '/v1/stock': stock };
+const routes = { '/v1/shelf-price': shelfPrice, '/v1/stock': stock, '/v1/return-policy': body => returnPolicy(body, { get, storeOrigin }) };
 const server = http.createServer(async (req, res) => {
   const send = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
   try {
     const u = new URL(req.url, 'http://x');
-    if (u.pathname === '/health') return send(200, { ok: true, service: 'shelf-truth', intents: ['LIVE_SHELF_PRICE_GENERAL', 'SKU_IN_STOCK_GENERAL'] });
+    if (u.pathname === '/health') return send(200, { ok: true, service: 'shelf-truth', intents: ['LIVE_SHELF_PRICE_GENERAL', 'SKU_IN_STOCK_GENERAL', 'RETURN_POLICY_VERIFY_GENERAL'] });
     const fn = routes[u.pathname];
     if (!fn) return send(404, { error: 'not found' });
     let body = Object.fromEntries(u.searchParams);
@@ -314,7 +315,7 @@ const server = http.createServer(async (req, res) => {
     }
     const t0 = Date.now();
     const [code, out] = await fn(body);
-    console.log(JSON.stringify({ at: new Date().toISOString(), path: u.pathname, body, code, ms: Date.now() - t0, price: out.price, in_stock: out.in_stock, reason: String(out.reason || out.error || '').slice(0, 120) }));
+    console.log(JSON.stringify({ at: new Date().toISOString(), path: u.pathname, body, code, ms: Date.now() - t0, price: out.price, in_stock: out.in_stock, returnable: out.returnable, reason: String(out.reason || out.error || '').slice(0, 120) }));
     send(code, out);
   } catch (e) {
     send(500, { error: String(e.message || e) });

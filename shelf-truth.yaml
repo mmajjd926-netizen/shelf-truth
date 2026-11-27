@@ -3,7 +3,7 @@ kind: miner
 id: 7310457
 slug: shelf-truth
 protocol: generic
-name: Shelf Truth (store-verified price and stock)
+name: Shelf Truth (store-verified price, stock and return policy)
 description: >-
   Shelf price and stock read from the store's own product data, with the exact variant resolved.
   Covers Shopify stores (product JSON per variant: price, currency, availability, SKU) and any product page
@@ -50,6 +50,28 @@ endpoints:
             type: string
             intents: ["*"]
             description: "Store domain, e.g. thepihut.com."
+  - path: /return-policy
+    external_path: /v1/return-policy
+    method: POST
+    description: >-
+      Whether an order can still be returned under the merchant's own published return policy, and at what cost.
+      Reads the store's refund policy (Shopify /policies/refund-policy, or the store's returns page), finds the
+      return window and what it counts from (delivery or purchase), separate windows for faulty items, unused or
+      unopened conditions, restocking or return fees, who pays return shipping and no-returns rules. Returns
+      returnable (true, false, or null when the question or the policy leaves it open), window days, days remaining,
+      fees, and the exact policy sentences each answer rests on, with the policy URL and its last-updated date.
+    intents: [RETURN_POLICY_VERIFY_GENERAL]
+    params:
+      body:
+        required:
+          - name: store
+            type: string
+            intents: ["*"]
+            description: "Merchant domain, e.g. allbirds.com. Store names without a domain cannot be resolved."
+          - name: question
+            type: string
+            intents: ["*"]
+            description: "The order context in plain words: how long ago it was delivered (or a delivery date), opened or unused, faulty or change of mind. E.g. 'delivered 40 days ago, opened, changed my mind'."
 errors:
   message_path: error
 semantics:
@@ -59,5 +81,6 @@ semantics:
   supported_intents:
     - LIVE_SHELF_PRICE_GENERAL
     - SKU_IN_STOCK_GENERAL
+    - RETURN_POLICY_VERIFY_GENERAL
 docs:
   repository: https://github.com/mmajjd926-netizen/shelf-truth

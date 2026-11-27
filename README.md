@@ -1,7 +1,8 @@
 # Shelf Truth
 
-A Telegraph Provider for **`LIVE_SHELF_PRICE_GENERAL`** and **`SKU_IN_STOCK_GENERAL`** that reads the store's own product
-data and resolves the **exact variant** before it answers.
+A Telegraph Provider for **`LIVE_SHELF_PRICE_GENERAL`**, **`SKU_IN_STOCK_GENERAL`** and **`RETURN_POLICY_VERIFY_GENERAL`** that
+reads the store's own data: product data with the **exact variant** resolved before it answers, and the store's own
+published return policy, quoted sentence by sentence.
 
 Built because the existing answers were wrong in the way that hurts a purchase agent most: for the 8GB Raspberry Pi 5
 (GBP 168.00, variant URL given) a routed Provider answered GBP 43.20, the price of the 1GB variant
@@ -31,11 +32,42 @@ Rules that decide an answer:
 
 A refusal is HTTP 422 so the caller is not charged for an empty answer and the network can fall back to another Provider.
 
+## Return policy (`RETURN_POLICY_VERIFY_GENERAL`)
+
+"Delivered 40 days ago and opened: can I still return it, and what does it cost?" The answer comes from the merchant's
+published policy (Shopify serves it as JSON at `/policies/refund-policy.json`; other stores are tried at the usual
+returns pages), never from a general idea of what shops usually allow.
+
+```
+POST /v1/return-policy {"store": "allbirds.com", "question": "delivered 40 days ago, opened, changed my mind"}
+```
+
+It finds the return window and what it counts from (delivery or purchase), a separate window for faulty items, working
+days vs calendar days, unused/unopened conditions, restocking and flat return fees, who pays return postage, and
+"no returns except damaged" rules. Each answer lists the policy sentences it rests on (`evidence`), with `policy_url`
+and the policy's `policy_updated_at`.
+
+`returnable` is `null`, not a guess, when the question does not say how long ago the order arrived, when the policy
+states no window, or when a working-day window ends within a few days of the date given (weekends decide it).
+
+Checked live on 27 Nov 2026 with "delivered 20 days ago, unopened, changed my mind":
+
+| Store | Answer | Rests on |
+|---|---|---|
+| allbirds.com | returnable **false** at 40 days (15-day window from delivery), customer pays return shipping | "…within 15 days from the date your order was delivered." |
+| brooklinen.com | **true**, 345 days left, **USD 9.95 return fee** deducted, Final Sale excluded | "…within 365 days of purchase." / "All returns are subject to a $9.95 return fee…" |
+| colourpop.com | **false**: no returns except items damaged in shipping | "…we are unable to offer any returns or exchanges for any other reasons." |
+| thepihut.com | **false**: change-of-mind notice is 7 working days from receipt (faulty items: 28 days) | "…within 7 working days of receipt." |
+| shop.pimoroni.com | **true**, 10 days left (30 days from receipt, resalable condition) | "…received your order within the last 30 days…" |
+
+Offline tests run on these real policies (`test/fixtures/`).
+
 ## API
 
 ```
 POST /v1/shelf-price   {"product": "<URL | name with variant | SKU>", "store": "thepihut.com"}
 POST /v1/stock         {"sku": "<SKU | URL | name with variant>", "retailer": "thepihut.com"}
+POST /v1/return-policy {"store": "allbirds.com", "question": "<delivered N days ago / on YYYY-MM-DD, opened or unused, faulty or change of mind>"}
 GET  /health
 ```
 
