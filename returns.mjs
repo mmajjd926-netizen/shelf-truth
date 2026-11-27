@@ -194,7 +194,7 @@ export async function returnPolicy(body, { get, storeOrigin }) {
   ].filter(Boolean);
   const verified = d.return_window_days != null || f.no_returns.length > 0;
   return [200, { ...base, retailer: host, store: host, ...d,
-    conditions: [...summary, ...[...d.evidence, ...d.conditions].filter((x, i, a) => a.indexOf(x) === i).map(x => `Policy: "${x}"`)].slice(0, 12),
+    conditions: [...summary, ...[...d.evidence, ...(fw ? [fw.sentence] : []), ...d.conditions].filter((x, i, a) => a.indexOf(x) === i).map(x => `Policy: "${x}"`)].slice(0, 12),
     verified, sources: [pol.url], item: { days_since: q.days, counted_from: q.since, opened: q.opened, faulty: q.faulty },
     policy_url: pol.url, policy_updated_at: pol.updated_at, method: pol.method }];
 }

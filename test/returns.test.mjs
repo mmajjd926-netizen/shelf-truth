@@ -65,9 +65,11 @@ test('canonical answer fields for a retailer-only request', async () => {
   assert.ok(out.conditions.some(c => /Faulty or damaged items: 28/.test(c)));
   assert.ok(out.conditions.some(c => /^Policy: "/.test(c)));
 });
-test('no-returns store: the only window is labelled as the damaged-items window', async () => {
+test('no-returns store: windows are labelled as damaged-items windows, never as a return window', async () => {
   const pol = { policy: { body: '<p>We will gladly replace any item damaged during shipping. Damaged items may only be exchanged within 14 days of delivery.</p><p>Unfortunately we are unable to offer any returns or exchanges for any other reasons.</p>' } };
   const [, out] = await returnPolicy({ retailer: 'shop.example' }, { get: async () => pol, storeOrigin: s => 'https://' + s });
   assert.equal(out.conditions[0], 'No change-of-mind returns: only damaged or faulty items');
-  assert.match(out.conditions[1], /^Window for damaged or faulty items only: 14 calendar days from delivery/);
+  assert.equal(out.conditions[1], 'Faulty or damaged items: 14 calendar days');
+  assert.ok(!out.conditions.some(c => /^Return window/.test(c)));
+  assert.ok(out.conditions.some(c => /exchanged within 14 days/.test(c)));
 });
