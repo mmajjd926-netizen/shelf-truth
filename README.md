@@ -13,7 +13,10 @@ request, and for "Raspberry Pi 5" with no size it refuses and lists the five var
 1. **Shopify stores** (a large share of small and mid-size online shops): `/products/<handle>.js` gives every variant with its
    price, availability and SKU; `/cart.js` gives the store currency. Names are matched against the store's catalogue
    (`/products.json`, cached for 6 hours) and SKUs are looked up exactly.
-2. **Any product page with schema.org `Product` offers** (JSON-LD): price, currency, availability, SKU.
+2. **WooCommerce stores**: the public Store API (`/wp-json/wc/store/v1/products`, no key) gives price, currency, stock and SKU.
+   Woo shops often list each size as its own product (`Raspberry Pi 5 8GB RAM`, `… 16GB RAM`), so a request without a
+   size is refused with the matching products listed, the same rule as for Shopify variants.
+3. **Any product page with schema.org `Product` offers** (JSON-LD): price, currency, availability, SKU.
 
 Rules that decide an answer:
 
@@ -60,10 +63,25 @@ Every answer carries `source_url`, so anyone can check it against the store.
 | shop.pimoroni.com, "Raspberry Pi 5 4GB" | GBP 88.00, out of stock | GBP 88.00 |
 | thepihut.com, "Raspberry Pi Pico 2" | GBP 4.80 (Without Headers, confidence 0.6) | GBP 4.80 / 6.00 with headers |
 | adafruit.com product 5543 (JSON-LD) | USD 19.95, in stock | USD 19.95 |
+| melopero.com (WooCommerce, 27 Nov), "Raspberry Pi 5 8GB" | EUR 196.42, in stock (RP5-8GB) | EUR 196,42 |
+| melopero.com, "Raspberry Pi 5" | 422: the sizes listed | — |
 | "Milk 1L" at "Tesco" | 422: no domain | — |
 
 Before this, a name-only match picked "NVMe Base for Raspberry Pi 5" for "Raspberry Pi 5 4GB" and "Breadboard Kit for Raspberry Pi Pico"
 for "Raspberry Pi Pico 2"; both are now refused by the rules above and covered by tests.
+
+## Paid asks through Telegraph (27 Nov 2026)
+
+Real paid requests routed by the Telegraph engine to this Provider (miner id `7310457`, $0.01 each):
+
+| UTC | Intent | Input | Answer | signal_hash |
+|---|---|---|---|---|
+| 11:01:41 | LIVE_SHELF_PRICE_GENERAL | thepihut.com, Pi 5 8GB variant URL | GBP 168.00 | `0x2597c448…6b84c3` |
+| 11:01:48 | SKU_IN_STOCK_GENERAL | thepihut.com, SKU SC1432 | in stock | `0x7f6ad107…2af676` |
+| 11:02 | LIVE_SHELF_PRICE_GENERAL | thepihut.com, "Raspberry Pi 5" (no size) | refused, 422: 5 variants listed | — (no answer, no signal) |
+| 11:06:58 | LIVE_SHELF_PRICE_GENERAL | melopero.com (WooCommerce), "Raspberry Pi 5 8GB" | EUR 196.42 | `0xea12aa9d…e446ff` |
+
+Store pages at the time: GBP 168.00 (The Pi Hut), EUR 196,42 (Melopero).
 
 ## Run it
 

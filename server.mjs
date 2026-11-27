@@ -38,7 +38,9 @@ function storeOrigin(store, product) {
   if (m) return 'https://' + m[1].replace(/^www\./, 'www.');
   return null;
 }
-const norm = s => String(s || '').toLowerCase().replace(/(\d)\s+(gb|tb|mb|ml|l|kg|g|mm|cm|m|in|inch|w|v|mah)\b/g, '$1$2').replace(/[^a-z0-9.]+/g, ' ').trim();
+const ENT = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ' };
+const decode = s => String(s || '').replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n)).replace(/&([a-z]+);/g, (m, n) => ENT[n] ?? m);
+const norm = s => decode(s).toLowerCase().replace(/['\u2019]/g, '').replace(/(\d)[\s-]+(gb|tb|mb|ml|l|kg|g|mm|cm|m|in|inch|w|v|mah)\b/g, '$1$2').replace(/[^a-z0-9.]+/g, ' ').trim();
 const tokens = s => norm(s).split(' ').filter(t => t && !STOP.has(t));
 const STOP = new Set(['the', 'a', 'an', 'and', 'with', 'for', 'of', 'in', 'on', 'by', 'to', 'buy', 'price', 'new']);
 const SPEC = /^\d+(\.\d+)?(gb|tb|mb|ml|l|kg|g|mm|cm|m|in|inch|w|v|mah|pack|pcs|x)$/; // tokens that pick a variant
@@ -94,7 +96,9 @@ function bestProduct(results, query) {
     if (r.variants != null && !q.filter(t => SPEC.test(t)).every(t => vt.has(t))) return null;
     return { r, extra: [...new Set(tokens(r.title))].filter(t => !q.includes(t)).length };
   }).filter(Boolean).sort((a, b) => a.extra - b.extra);
-  return ok[0]?.r || null;
+  // Ambiguous: several products fit equally well, or the best one is mostly words the request did not use.
+  if (!ok.length || ok[0].extra > 3 || (ok[1] && ok[1].extra === ok[0].extra)) return null;
+  return ok[0].r;
 }
 
 // SKU lookup: the store's product catalogue (/products.json), cached for 6 h.
@@ -153,6 +157,54 @@ async function viaShopify(origin, { url, text, sku }) {
   return { ...base, how: pick.how, weak: !!pick.weak, title: v.title && v.title !== 'Default Title' ? `${p.title} (${v.title})` : p.title, price: v.price / 100, currency, sku: v.sku || null, variant_id: String(v.id), available: !!v.available };
 }
 
+
+// ---------- WooCommerce Store API (public, no key) ----------
+async function viaWoo(origin, { text, sku }) {
+  let items;
+  try { items = await get(`${origin}/wp-json/wc/store/v1/products?search=${encodeURIComponent(sku || text)}&per_page=20`, { json: true }); } catch { return null; }
+  if (!Array.isArray(items) || !items.length) return null;
+  let item = null;
+  if (sku) item = items.find(i => i.sku && i.sku.toLowerCase() === String(sku).toLowerCase());
+  if (!item) {
+    const q = sku || text;
+    const qSpec = tokens(q).some(t => SPEC.test(t));
+    // In WooCommerce each size is often its own product ("Raspberry Pi 5 8GB RAM", "… 16GB RAM").
+    // A request without a size must not silently get whichever size the search returned.
+    const cands = items.filter(i => qSpec || !tokens(i.name).some(t => SPEC.test(t)));
+    const best = bestProduct(cands.map(i => ({ title: i.name, handle: i.slug, _i: i })), q);
+    item = best?._i || null;
+    if (!item && !sku && !qSpec) {
+      const need = tokens(q);
+      const alts = items.filter(i => need.length && need.every(t => tokens(`${i.name} ${(i.slug || '').replace(/-/g, ' ')}`).includes(t)) && tokens(i.name).some(t => SPEC.test(t)))
+        .sort((a, b) => tokens(a.name).filter(t => !need.includes(t)).length - tokens(b.name).filter(t => !need.includes(t)).length);
+      if (alts.length) return { source_url: origin, method: 'woocommerce store api', product_title: q,
+        unresolved: `${alts.length} products match (${alts.slice(0, 6).map(i => decode(i.name)).join(', ')}${alts.length > 6 ? ', …' : ''}) and the request does not say which size`,
+        variants: alts.slice(0, 12).map(i => ({ title: decode(i.name), sku: i.sku || null, price: Number(i.prices?.price) / 10 ** (i.prices?.currency_minor_unit ?? 2), available: !!i.is_in_stock })) };
+    }
+  }
+  if (!item) return null;
+  const money = pr => pr ? Number(pr.price) / 10 ** (pr.currency_minor_unit ?? 2) : null;
+  item.name = decode(item.name);
+  let variants = [{ id: item.id, title: 'Default Title', price: Math.round(money(item.prices) * 100), available: !!item.is_in_stock, sku: item.sku || null }];
+  if (item.type === 'variable' && Array.isArray(item.variations) && item.variations.length) {
+    variants = [];
+    for (const v of item.variations.slice(0, 12)) {
+      try {
+        const d = await get(`${origin}/wp-json/wc/store/v1/products/${v.id}`, { json: true });
+        variants.push({ id: v.id, title: (v.attributes || []).map(a => a.value).join(' / ') || d.name, price: Math.round(money(d.prices) * 100), available: !!d.is_in_stock, sku: d.sku || null });
+      } catch { /* skip */ }
+    }
+    if (!variants.length) return null;
+  }
+  const p = { title: item.name, handle: item.slug, variants };
+  const pick = pickVariant(p, { sku, text });
+  const base = { source_url: item.permalink, method: 'woocommerce store api', product_title: item.name };
+  if (!pick.variant) return { ...base, unresolved: pick.why, variants: variants.map(v => ({ title: v.title, sku: v.sku, price: v.price / 100, available: v.available })) };
+  const v = pick.variant;
+  return { ...base, how: pick.how, weak: !!pick.weak, title: v.title && v.title !== 'Default Title' ? `${item.name} (${v.title})` : item.name,
+    price: v.price / 100, currency: item.prices?.currency_code || null, sku: v.sku, variant_id: String(v.id), available: v.available };
+}
+
 // ---------- schema.org JSON-LD ----------
 function jsonLdProducts(html) {
   const out = [];
@@ -204,7 +256,10 @@ async function resolve({ text, store, sku }) {
   const shop = await viaShopify(origin, { url, text: url ? '' : text, sku });
   if (shop && !shop.unresolved) return shop;
   if (url) { const ld = await viaJsonLd(url, { text: '', sku }); if (!ld.error) return ld; if (shop) return shop; return ld; }
-  return shop || { error: `no product matching "${sku || text}" found at ${new URL(origin).host}` };
+  if (shop) return shop;
+  const woo = await viaWoo(origin, { text, sku });
+  if (woo) return woo;
+  return { error: `no product matching "${sku || text}" found at ${new URL(origin).host}` };
 }
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -266,4 +321,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop())) server.listen(PORT, '127.0.0.1', () => console.log(`shelf-truth on 127.0.0.1:${PORT}`));
-export { shelfPrice, stock, pickVariant, tokens };
+export { shelfPrice, stock, pickVariant, tokens, viaWoo };
