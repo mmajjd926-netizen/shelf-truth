@@ -185,7 +185,7 @@ export async function returnPolicy(body, { get, storeOrigin }) {
   const fw = f.windows.filter(w => w.faulty).sort((a, b) => b.calendar_days - a.calendar_days)[0];
   const summary = [
     f.no_returns.length ? 'No change-of-mind returns: only damaged or faulty items' : null,
-    d.return_window_days != null ? `Return window: ${d.return_window_days} ${d.window_unit}${d.window_counts_from ? ` from ${d.window_counts_from}` : ''}` : null,
+    d.return_window_days != null ? `${f.no_returns.length && !q.faulty ? 'Window for damaged or faulty items only' : 'Return window'}: ${d.return_window_days} ${d.window_unit}${d.window_counts_from ? ` from ${d.window_counts_from}` : ''}` : null,
     fw && !q.faulty && fw.days !== d.return_window_days ? `Faulty or damaged items: ${fw.days} ${fw.working ? 'working' : 'calendar'} days` : null,
     d.return_fee ? `Return fee: ${d.return_fee}, deducted from the refund` : null,
     `Restocking fee: ${d.restocking_fee || 'none stated in the policy'}`,
