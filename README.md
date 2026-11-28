@@ -28,7 +28,10 @@ Rules that decide an answer:
 | name with a spec (`Raspberry Pi 5 8GB`, `8 GB`, `500 ml`) | the variant carrying that spec; every other word of the name must be in the product title |
 | name, variants differ only in options such as colour or headers | the default variant, confidence 0.6, the alternatives named in `reason` |
 | name, variants differ in a spec the request does not give | **HTTP 422**, no price, the variant list in the body |
-| a store name without a domain (`Tesco`) | HTTP 422: give the domain or a product URL |
+| name with a size (`Men's Wool Runners in size 12`, `size: M`) | the variant with that size option; the store's own name and plurals are ignored when matching |
+| model sold as one product per colour (Allbirds, many apparel shops), no colour given | size checked in every colourway: in stock if any colourway has it (listed in `colourways`), price only if all colourways charge the same, confidence 0.75 |
+| a store name without a domain (`Tesco`) | HTTP 422: give the domain or a product URL (a few big names such as `Target`, `Best Buy`, `Apple`, `Nike` are mapped to their domains) |
+| a store that times out or refuses automated reads | HTTP 422 within seconds, saying so; the host is not retried for 10 minutes (2 minutes after a 429) |
 
 A refusal is HTTP 422 so the caller is not charged for an empty answer and the network can fall back to another Provider.
 
@@ -36,7 +39,9 @@ A refusal is HTTP 422 so the caller is not charged for an empty answer and the n
 
 "Delivered 40 days ago and opened: can I still return it, and what does it cost?" The answer comes from the merchant's
 published policy (Shopify serves it as JSON at `/policies/refund-policy.json`; other stores are tried at the usual
-returns pages), never from a general idea of what shops usually allow.
+returns pages, the return/refund links on the store's home page, and the known policy pages of a few big retailers:
+Target, Nike, Apple, Adafruit, Best Buy, Walmart, IKEA), never from a general idea of what shops usually allow.
+Pages that ship the policy as escaped HTML inside a script (Nike) are read too.
 
 ```
 POST /v1/return-policy {"retailer": "allbirds.com"}
@@ -65,6 +70,20 @@ Checked live on 27 Nov 2026 with "delivered 20 days ago, unopened, changed my mi
 | colourpop.com | **false**: no returns except items damaged in shipping | "…we are unable to offer any returns or exchanges for any other reasons." |
 | thepihut.com | **false**: change-of-mind notice is 7 working days from receipt (faulty items: 28 days) | "…within 7 working days of receipt." |
 | shop.pimoroni.com | **true**, 10 days left (30 days from receipt, resalable condition) | "…received your order within the last 30 days…" |
+
+Added on 28 Nov 2026 after reading which asks other apps on the network actually sent (Target, Nike, Apple, Adafruit,
+Ruggable were 422 before):
+
+| Store | Answer | Rests on |
+|---|---|---|
+| target.com | 90 days; shorter windows listed for electronics (30) and Apple/Beats (14); restocking up to USD 35 on phones only | Target's returns help page |
+| nike.com | 60 days from delivery; at 70 days **false** | "You can return or exchange within 60 days of an online order delivery…" |
+| apple.com | 14 days from receipt (US) | "…within 14 days of the date you receive the product from Apple." |
+| adafruit.com | 30 days from receipt, unopened only; opened **false** | "We can only accept returns of unopened kits and products, within 30 days of receipt…" |
+| ruggable.com | 60 days from delivery (purchases 2 Nov to 25 Dec 2026) | "…can be returned within 60 days of delivery for a refund." |
+
+"We do not accept returns from AdaBox subscriptions" is an exclusion for some items, not a no-returns store, and
+"a restocking charge of up to $35 for phones" is reported as a fee on some items only.
 
 Offline tests run on these real policies (`test/fixtures/`).
 

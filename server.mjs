@@ -17,10 +17,21 @@ const cache = new Map(); // url -> { t, v }
 const TTL = 10 * 60e3;
 
 // ---------- fetching ----------
+// A host that timed out, refused us or rate-limited us is not asked again for 10 minutes, so one request
+// does not wait through four 12-second timeouts (Telegraph askers give up after about a minute).
+const blocked = new Map(); // host -> { until, why }
+const BLOCK_MS = 10 * 60e3;
+export function hostBlocked(url) { const b = blocked.get(new URL(url).host); return b && Date.now() < b.until ? b.why : null; }
 async function get(url, { json = false } = {}) {
   const hit = cache.get(url);
   if (hit && Date.now() - hit.t < TTL) return hit.v;
-  const r = await fetch(url, { headers: { 'user-agent': UA, accept: json ? 'application/json' : 'text/html,application/json' }, redirect: 'follow', signal: AbortSignal.timeout(TIMEOUT) });
+  const host = new URL(url).host;
+  const why = hostBlocked(url);
+  if (why) throw Object.assign(new Error(why), { blocked: true });
+  let r;
+  try { r = await fetch(url, { headers: { 'user-agent': UA, accept: json ? 'application/json' : 'text/html,application/json' }, redirect: 'follow', signal: AbortSignal.timeout(TIMEOUT) }); }
+  catch (e) { const w = `${host} did not answer (${e.name === 'TimeoutError' ? 'timeout' : 'connection failed'}); it may block automated readers`; blocked.set(host, { until: Date.now() + BLOCK_MS, why: w }); throw new Error(w); }
+  if (r.status === 429 || r.status === 403 || r.status === 435) blocked.set(host, { until: Date.now() + (r.status === 429 ? 2 * 60e3 : BLOCK_MS), why: `${host} refused automated reads (HTTP ${r.status})` });
   if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status} from ${new URL(url).host}`), { http: r.status });
   const text = await r.text();
   const v = json ? JSON.parse(text) : text;
@@ -31,18 +42,24 @@ async function get(url, { json = false } = {}) {
 
 // ---------- parsing the request ----------
 const isUrl = s => /^https?:\/\//i.test(String(s || '').trim());
+// A few store names that askers send without a domain.
+const STORE_NAMES = { target: 'www.target.com', 'best buy': 'www.bestbuy.com', bestbuy: 'www.bestbuy.com', amazon: 'www.amazon.com', walmart: 'www.walmart.com',
+  apple: 'www.apple.com', 'apple store': 'www.apple.com', nike: 'www.nike.com', ikea: 'www.ikea.com', allbirds: 'www.allbirds.com', 'the pi hut': 'thepihut.com', pimoroni: 'shop.pimoroni.com' };
 function storeOrigin(store, product) {
   if (isUrl(product)) return new URL(product.trim()).origin;
   const s = String(store || '').trim();
   if (isUrl(s)) return new URL(s).origin;
   const m = s.toLowerCase().match(/([a-z0-9-]+(\.[a-z0-9-]+)+)/); // "thepihut.com", "shop.pimoroni.com"
   if (m) return 'https://' + m[1].replace(/^www\./, 'www.');
-  return null;
+  const named = STORE_NAMES[s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()];
+  return named ? 'https://' + named : null;
 }
 const ENT = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ' };
 const decode = s => String(s || '').replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n)).replace(/&([a-z]+);/g, (m, n) => ENT[n] ?? m);
 const norm = s => decode(s).toLowerCase().replace(/['\u2019]/g, '').replace(/(\d)[\s-]+(gb|tb|mb|ml|l|kg|g|mm|cm|m|in|inch|w|v|mah)\b/g, '$1$2').replace(/[^a-z0-9.]+/g, ' ').trim();
-const tokens = s => norm(s).split(' ').filter(t => t && !STOP.has(t));
+// "Runners" and "Runner", "Men's" and "Mens" are the same word for matching.
+const stem = t => t.length > 3 && /[a-z]s$/.test(t) && !/(ss|us|is)$/.test(t) && !/^\d/.test(t) ? t.slice(0, -1) : t;
+const tokens = s => norm(s).split(' ').filter(t => t && !STOP.has(t)).map(stem);
 const STOP = new Set(['the', 'a', 'an', 'and', 'with', 'for', 'of', 'in', 'on', 'by', 'to', 'buy', 'price', 'new']);
 const SPEC = /^\d+(\.\d+)?(gb|tb|mb|ml|l|kg|g|mm|cm|m|in|inch|w|v|mah|pack|pcs|x)$/; // tokens that pick a variant
 
@@ -68,8 +85,25 @@ async function shopifySearch(origin, q) {
 }
 
 // Pick the variant the request means. Returns { variant, how } or { variant: null, why }.
-function pickVariant(p, { variantId, sku, text }) {
-  const vs = p.variants || [];
+const optionValues = v => [v.option1, v.option2, v.option3, ...String(v.title || '').split(/\s*\/\s*/)].filter(Boolean).map(x => String(x).trim().toLowerCase());
+const SIZE_WORDS = { small: 's', medium: 'm', large: 'l', 'extra large': 'xl', 'x-large': 'xl' };
+// "Wool Runners in size 12", "size: M", "US size 10.5" -> { size: '12', rest: 'Wool Runners' }
+function splitSize(text) {
+  const m = String(text || '').match(/\b(?:in\s+)?(?:an?\s+)?(?:(?:us|uk|eu)\s+)?(?:men'?s\s+|women'?s\s+)?size\s*:?\s*(\d{1,2}(?:\.5)?|xxs|xs|s|m|l|xl|xxl|xxxl|2xl|3xl|small|medium|large|extra large|x-large)\b(?:\s*(?:us|uk|eu)\b)?/i);
+  if (!m) return { size: null, rest: text };
+  const raw = m[1].toLowerCase();
+  return { size: SIZE_WORDS[raw] || raw, rest: (text.slice(0, m.index) + ' ' + text.slice(m.index + m[0].length)).replace(/\s+/g, ' ').trim() };
+}
+const sizeEq = (a, b) => a === b || SIZE_WORDS[a] === b || a === SIZE_WORDS[b];
+
+function pickVariant(p, { variantId, sku, text, size }) {
+  let vs = p.variants || [];
+  if (size && !variantId) {
+    const hit = vs.filter(v => optionValues(v).some(o => sizeEq(o, size)));
+    if (!hit.length) return { variant: null, why: `no size ${size} variant (sizes: ${[...new Set(vs.map(v => v.option1 || v.title))].slice(0, 12).join(', ')})`, noSize: true };
+    if (hit.length === 1) return { variant: hit[0], how: `size ${size}` };
+    vs = hit; p = { ...p, variants: hit };
+  }
   if (variantId) { const v = vs.find(v => String(v.id) === String(variantId)); if (v) return { variant: v, how: 'variant id in the URL' }; }
   if (sku) { const v = vs.find(v => v.sku && v.sku.toLowerCase() === String(sku).toLowerCase()); if (v) return { variant: v, how: 'exact SKU' }; }
   const specs = tokens(text).filter(t => SPEC.test(t));
@@ -132,7 +166,7 @@ async function catalogue(origin) {
   return cat;
 }
 
-async function viaShopify(origin, { url, text, sku }) {
+async function viaShopify(origin, { url, text, sku, size }) {
   let handle = null, variantId = null;
   if (url) {
     const u = new URL(url);
@@ -150,7 +184,7 @@ async function viaShopify(origin, { url, text, sku }) {
     }
   }
   if (!p || !Array.isArray(p.variants)) return null;
-  const pick = pickVariant(p, { variantId, sku, text });
+  const pick = pickVariant(p, { variantId, sku, text, size });
   const currency = await shopifyCurrency(origin);
   const base = { source_url: `${origin}/products/${p.handle}${pick.variant ? `?variant=${pick.variant.id}` : ''}`, method: 'shopify product json', product_title: p.title };
   if (!pick.variant) return { ...base, unresolved: pick.why, variants: p.variants.map(v => ({ title: v.title, sku: v.sku, price: v.price / 100, available: v.available })) };
@@ -158,6 +192,40 @@ async function viaShopify(origin, { url, text, sku }) {
   return { ...base, how: pick.how, weak: !!pick.weak, title: v.title && v.title !== 'Default Title' ? `${p.title} (${v.title})` : p.title, price: v.price / 100, currency, sku: v.sku || null, variant_id: String(v.id), available: !!v.available };
 }
 
+
+// ---------- one model sold as several colourway products ----------
+// Allbirds, Gymshark and many apparel stores list each colour as its own product ("Men's Wool Runner - Natural Grey").
+// When the request names the model but not the colour, read every colourway and answer for the asked size:
+// in stock if at least one colourway has it, the price only if every colourway charges the same.
+async function viaColourways(origin, { text, size }) {
+  const need = [...new Set(tokens(text).filter(t => !SPEC.test(t)))];
+  if (need.length < 2) return null;
+  const cat = await catalogue(origin);
+  const base = t => String(t).split(/\s+[-–—|]\s+/)[0];
+  const group = cat.items.filter(it => { const b = new Set(tokens(base(it.title))); return b.size === need.length && need.every(t => b.has(t)); });
+  if (!group.length) return null;
+  const model = base(group[0].title);
+  const rows = [];
+  for (const it of group.slice(0, 16)) {
+    const p = await shopifyProduct(origin, it.handle); if (!p?.variants) continue;
+    const pick = size ? pickVariant(p, { text: '', size }) : null;
+    const v = pick?.variant || null;
+    rows.push({ title: p.title, url: `${origin}/products/${p.handle}${v ? `?variant=${v.id}` : ''}`, available: v ? !!v.available : null, price: v ? v.price / 100 : null, sku: v?.sku || null, noSize: !!pick?.noSize });
+  }
+  if (!rows.length) return null;
+  const currency = await shopifyCurrency(origin);
+  const colourways = rows.map(r => ({ title: r.title, available: r.available, price: r.price, sku: r.sku, url: r.url }));
+  const src = { method: 'shopify product json (all colourways)', product_title: model, colourways };
+  if (!size) return { ...src, source_url: origin, unresolved: `"${model}" comes in ${rows.length} colourways and several sizes; give the size (and colour) to check` };
+  const withSize = rows.filter(r => !r.noSize);
+  if (!withSize.length) return { ...src, source_url: origin, unresolved: `no colourway of "${model}" has a size ${size}` };
+  const inStock = withSize.filter(r => r.available);
+  const prices = [...new Set(withSize.map(r => r.price))];
+  const first = inStock[0] || withSize[0];
+  return { ...src, source_url: first.url, title: `${model} (size ${size}, any colour)`, available: inStock.length > 0, price: prices.length === 1 ? prices[0] : null,
+    price_range: prices.length > 1 ? [Math.min(...prices), Math.max(...prices)] : null, currency, sku: null, colourway_level: true,
+    how: `size ${size} checked in ${withSize.length === 1 ? 'the only listed colourway' : `all ${withSize.length} colourways`} of "${model}": in stock in ${inStock.length}${inStock.length ? ` (${inStock.slice(0, 4).map(r => base(r.title) === r.title ? r.title : r.title.slice(base(r.title).length).replace(/^\s*[-–—|]\s*/, '')).join('; ')}${inStock.length > 4 ? '; …' : ''})` : ''}` };
+}
 
 // ---------- WooCommerce Store API (public, no key) ----------
 async function viaWoo(origin, { text, sku }) {
@@ -254,13 +322,23 @@ async function resolve({ text, store, sku }) {
   const url = isUrl(text) ? text.trim() : null;
   const origin = storeOrigin(store, url);
   if (!origin) return { error: `cannot locate the store "${store}": give its domain (e.g. thepihut.com) or a product URL` };
-  const shop = await viaShopify(origin, { url, text: url ? '' : text, sku });
+  let size = null;
+  if (!url) {
+    // The store's own name is not part of the product title ("Allbirds Men's Wool Runners" at allbirds.com).
+    const brand = new URL(origin).host.replace(/^(www|shop|store)\./, '').split('.')[0];
+    if (brand.length >= 4) { const t = text.replace(new RegExp(`\\b${brand}\\b`, 'ig'), ' ').replace(/\s+/g, ' ').trim(); if (t) text = t; }
+    ({ size, rest: text } = splitSize(text));
+  }
+  const shop = await viaShopify(origin, { url, text: url ? '' : text, sku, size });
+  if (shop && !shop.unresolved) return shop;
+  if (!url && !shop) { const g = await viaColourways(origin, { text, size }); if (g) return g; }
   if (shop && !shop.unresolved) return shop;
   if (url) { const ld = await viaJsonLd(url, { text: '', sku }); if (!ld.error) return ld; if (shop) return shop; return ld; }
   if (shop) return shop;
   const woo = await viaWoo(origin, { text, sku });
   if (woo) return woo;
-  return { error: `no product matching "${sku || text}" found at ${new URL(origin).host}` };
+  const bw = hostBlocked(origin);
+  return { error: bw ? `not answered: ${bw}` : `no product matching "${sku || text}" found at ${new URL(origin).host}` };
 }
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -277,8 +355,9 @@ async function shelfPrice(body) {
   }
   return [200, { price: r.price, currency: r.currency, product: r.title, store: new URL(r.source_url).host, date: today(), observed_at: observed,
     sku: r.sku, variant_id: r.variant_id || null, in_stock: r.available,
-    confidence: r.how === 'variant id in the URL' || r.how === 'exact SKU' ? 0.97 : r.weak ? 0.6 : r.how?.startsWith('the ') ? 0.9 : 0.8,
-    reason: `Read from the store's own product data (${r.method}); ${r.how}.`, method: r.method, source_url: r.source_url }];
+    confidence: r.how === 'variant id in the URL' || r.how === 'exact SKU' ? 0.97 : r.colourway_level ? 0.75 : r.weak ? 0.6 : r.how?.startsWith('the ') ? 0.9 : 0.8,
+    reason: `Read from the store's own product data (${r.method}); ${r.how}.`, method: r.method, source_url: r.source_url,
+    ...(r.colourways ? { colourways: r.colourways } : {}) }];
 }
 
 async function stock(body) {
@@ -295,12 +374,13 @@ async function stock(body) {
   }
   return [200, { sku: r.sku || sku, retailer: new URL(r.source_url).host, in_stock: r.available, quantity: null, product: r.title,
     price: r.price ?? null, currency: r.currency ?? null, observed_at: observed,
-    confidence: r.how === 'variant id in the URL' || r.how === 'exact SKU' ? 0.97 : 0.85,
-    reason: `${r.available ? 'In stock' : 'Out of stock'} according to the store's own product data (${r.method}); ${r.how}. Quantity is not published.`, method: r.method, source_url: r.source_url }];
+    confidence: r.how === 'variant id in the URL' || r.how === 'exact SKU' ? 0.97 : r.colourway_level ? 0.75 : 0.85,
+    reason: `${r.available ? 'In stock' : 'Out of stock'} according to the store's own product data (${r.method}); ${r.how}. Quantity is not published.`, method: r.method, source_url: r.source_url,
+    ...(r.colourways ? { colourways: r.colourways } : {}) }];
 }
 
 // ---------- HTTP ----------
-const routes = { '/v1/shelf-price': shelfPrice, '/v1/stock': stock, '/v1/return-policy': body => returnPolicy(body, { get, storeOrigin }) };
+const routes = { '/v1/shelf-price': shelfPrice, '/v1/stock': stock, '/v1/return-policy': body => returnPolicy(body, { get, storeOrigin, hostBlocked }) };
 const server = http.createServer(async (req, res) => {
   const send = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
   try {
@@ -322,4 +402,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop())) server.listen(PORT, '127.0.0.1', () => console.log(`shelf-truth on 127.0.0.1:${PORT}`));
-export { shelfPrice, stock, pickVariant, tokens, viaWoo };
+export { shelfPrice, stock, pickVariant, tokens, viaWoo, catalogue, splitSize, storeOrigin };

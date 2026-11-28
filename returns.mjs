@@ -65,6 +65,8 @@ export function facts(text) {
   const exclusions = pick(/\b(final sale|non[- ]returnable|cannot be (returned|refunded)|can ?not be (returned|refunded)|not eligible for (a )?(return|refund)|excluded from (returns|refunds))\b/i);
   const noReturns = pick(/\b(unable to (offer|accept) (any )?returns|(we )?(do not|don'?t|cannot|can ?not) (accept|offer) (any )?returns|no returns( or exchanges)?( are)? (accepted|allowed|offered)|all (sales|purchases) (are )?final)\b/i)
     // "We do not accept returns for items listed as Final Sale" excludes some items, it is not a no-returns policy.
+    // "We do not accept returns from AdaBox subscriptions" / "on phones" is about some items only.
+    .filter(s => !/\breturns? (from|on|of|for) (?!(any|all|our) (items?|products?|purchases?|orders?)\b)(?!items?\b|products?\b|orders?\b|purchases?\b)[a-z]/i.test(s))
     .filter(s => !/\b(listed|marked|labell?ed|designated|identified)\b|\b(for|on) (any )?(items?|products?|orders?) (that|which|listed|marked|purchased|bought|on sale|in)\b|\bsale (items?|section)\b|\bclearance\b|\bpersonali[sz]ed\b|\bgift cards?\b/i.test(s));
   let return_fee = null;
   for (const s of pick(/\breturn (shipping |processing |label )?fee\b|deducted from (your|the) refund/i)) {
@@ -73,6 +75,12 @@ export function facts(text) {
   const feeS = pick(/restocking/i);
   let restocking_fee = null;
   for (const s of feeS) {
+    // "A restocking charge of up to $35 for phones may apply" covers some items, not the whole store.
+    const some = /\b(may apply|up to)\b|\b(for|on) (certain|some|select|specific|opened)\b|\bfor [a-z]+s\b(?! (that|which))/i.test(s) && !/\b(all|every|any) (items?|products?|returns?|orders?)\b/i.test(s);
+    if (some && !/\bno restocking/i.test(s)) {
+      const p = s.match(/(\d{1,2}(?:\.\d+)?)\s?%/), a = s.match(/([$£€])\s?(\d+(?:\.\d{2})?)/);
+      if (p || a) { restocking_fee = { ...(p ? { percent: Number(p[1]) } : { amount: Number(a[2]), currency: { $: 'USD', '£': 'GBP', '€': 'EUR' }[a[1]] }), some_items: true, sentence: s }; break; }
+    }
     if (/\bno restocking|without (a |any )?restocking|restocking fees? (do not|don't|will not|won't) apply/i.test(s)) { restocking_fee = { percent: 0, sentence: s }; break; }
     const p = s.match(/(\d{1,2}(?:\.\d+)?)\s?%/); if (p) { restocking_fee = { percent: Number(p[1]), sentence: s }; break; }
     const a = s.match(/([$£€])\s?(\d+(?:\.\d{2})?)/); if (a) { restocking_fee = { amount: Number(a[2]), currency: { $: 'USD', '£': 'GBP', '€': 'EUR' }[a[1]], sentence: s }; break; }
@@ -109,7 +117,7 @@ export function decide(f, q) {
   const needsUnused = f.conditions.some(s => /\b(unused|unworn|unwashed|unopened|sealed|as new|not (been )?(used|worn|opened)|resal(e|a)ble)\b/i.test(s));
   const evidence = new Set();
   const out = { returnable: null, return_window_days: win?.days ?? null, window_unit: win ? (win.working ? 'working days' : 'calendar days') : null, window_counts_from: win?.basis ?? null,
-    days_remaining: null, restocking_fee: f.restocking_fee ? (f.restocking_fee.percent != null ? `${f.restocking_fee.percent}%` : `${f.restocking_fee.amount} ${f.restocking_fee.currency}`) : null,
+    days_remaining: null, restocking_fee: f.restocking_fee ? (f.restocking_fee.some_items ? 'up to ' : '') + (f.restocking_fee.percent != null ? `${f.restocking_fee.percent}%` : `${f.restocking_fee.amount} ${f.restocking_fee.currency}`) + (f.restocking_fee.some_items ? ' on some items only (see evidence)' : '') : null,
     return_shipping_paid_by: f.return_shipping.customer_pays.length && !f.return_shipping.free.length ? 'customer' : f.return_shipping.free.length && !f.return_shipping.customer_pays.length ? 'merchant' : f.return_shipping.free.length ? 'depends (see evidence)' : null };
   if (q.faulty) {
     const fs = [...f.return_shipping.customer_pays, ...f.return_shipping.free].filter(x => FAULTY.test(x));
@@ -152,22 +160,71 @@ export function decide(f, q) {
 }
 
 const PATHS = ['/policies/refund-policy', '/pages/returns', '/pages/return-policy', '/pages/returns-policy', '/returns', '/return-policy', '/refund-policy', '/returns-policy'];
+// Large retailers whose policy page is not at a usual path and not linked from the home page.
+// These are only where to read: the answer is still read live from the page every time.
+export const KNOWN = {
+  'target.com': ['https://www.target.com/help/articles/returns-exchanges/returns'],
+  'nike.com': ['https://www.nike.com/help/a/returns-policy'],
+  'apple.com': ['https://www.apple.com/legal/sales-support/sales-policies/retail_us.html'],
+  'adafruit.com': ['https://www.adafruit.com/shipping'],
+  'bestbuy.com': ['https://www.bestbuy.com/site/help-topics/return-exchange-policy/pcmcat260800050014.c'],
+  'walmart.com': ['https://www.walmart.com/help/article/walmart-standard-return-policy/adc0dfb692954e67a4de206fb8d9e03a'],
+  'ikea.com': ['https://www.ikea.com/us/en/customer-service/returns-claims/return-policy/'],
+};
+const bare = host => host.replace(/^www\./, '');
+
+// Pages rendered from JSON (Nike, Chubbies) carry the policy as escaped HTML inside a script.
+export function unescapeJsonHtml(html) {
+  return String(html || '').replace(/\\u003c/gi, '<').replace(/\\u003e/gi, '>').replace(/\\u0026/gi, '&').replace(/\\u2019/gi, "'")
+    .replace(/\\n/g, ' ').replace(/\\"/g, '"');
+}
+
+const hasWindow = text => /\breturn/i.test(text) && /\b\d{1,3}\s*(calendar |working |business )?days?\b/i.test(text);
+export function pageText(html) {
+  const main = (html.match(/<main[\s\S]*?<\/main>/i) || html.match(/<article[\s\S]*?<\/article>/i) || [null])[0];
+  if (main) { const t = policyText(main); if (hasWindow(t)) return t; }
+  const t = policyText(html);
+  if (hasWindow(t)) return t;
+  // Keep the policy HTML that sits as escaped strings inside scripts, drop the rest of the JSON.
+  const inner = [...String(html).matchAll(/"(?:body|value|html|content)"\s*:\s*"((?:[^"\\]|\\.)*\\u003cp(?:[^"\\]|\\.)*)"/gi)].map(m => unescapeJsonHtml(m[1]));
+  const u = policyText([...new Set(inner)].join(' '));
+  return hasWindow(u) ? u : null;
+}
+
+// Links on the home page that say return/refund, on the store's own site.
+export function policyLinks(html, origin) {
+  const host = bare(new URL(origin).host), out = [];
+  for (const m of String(html || '').matchAll(/href="([^"#]+)"/gi)) {
+    if (!/return|refund/i.test(m[1])) continue;
+    let u; try { u = new URL(m[1].replace(/&amp;/g, '&'), origin); } catch { continue; }
+    if (!/^https?:$/.test(u.protocol) || !(bare(u.host) === host || bare(u.host).endsWith('.' + host))) continue;
+    if (/\/(account|login|orders?|cart|checkout)\b/i.test(u.pathname) && !/help|policy|polic/i.test(u.pathname)) continue;
+    if (!out.includes(u.href)) out.push(u.href);
+  }
+  return out.slice(0, 4);
+}
 
 export async function fetchPolicy(origin, get) {
   try {
     const j = await get(`${origin}/policies/refund-policy.json`, { json: true });
     if (j?.policy?.body) return { text: policyText(j.policy.body), url: `${origin}/policies/refund-policy`, updated_at: j.policy.updated_at || null, method: 'shopify refund policy' };
   } catch { /* not Shopify */ }
-  for (const p of PATHS) {
-    let html; try { html = await get(origin + p); } catch { continue; }
-    const main = (html.match(/<main[\s\S]*?<\/main>/i) || html.match(/<article[\s\S]*?<\/article>/i) || [html])[0];
-    const text = policyText(main);
-    if (/\breturn/i.test(text) && /\b\d{1,3}\s*(calendar |working |business )?days?\b/i.test(text)) return { text, url: origin + p, updated_at: null, method: 'store return-policy page' };
-  }
+  const host = bare(new URL(origin).host);
+  const tried = new Set();
+  const tryUrl = async (url, method) => {
+    if (tried.has(url)) return null; tried.add(url);
+    let html; try { html = await get(url); } catch { return null; }
+    const text = pageText(html);
+    return text ? { text, url, updated_at: null, method } : null;
+  };
+  for (const u of KNOWN[host] || []) { const r = await tryUrl(u, 'store return-policy page'); if (r) return r; }
+  for (const p of PATHS) { const r = await tryUrl(origin + p, 'store return-policy page'); if (r) return r; }
+  let home = null; try { home = await get(origin + '/'); } catch { /* unreachable */ }
+  for (const u of policyLinks(home, origin)) { const r = await tryUrl(u, 'return-policy page linked from the store home page'); if (r) return r; }
   return null;
 }
 
-export async function returnPolicy(body, { get, storeOrigin }) {
+export async function returnPolicy(body, { get, storeOrigin, hostBlocked }) {
   const store = String(body.store ?? body.merchant ?? body.retailer ?? '').trim();
   const question = String(body.question ?? body.order ?? body.context ?? body.query ?? '').trim();
   const origin = storeOrigin(store, isUrlLike(question) ? question : null);
@@ -175,7 +232,10 @@ export async function returnPolicy(body, { get, storeOrigin }) {
   const base = { store: store || null, question: question || null, observed_at };
   if (!origin) return [422, { ...base, retailer: store || null, verified: false, sources: [], returnable: null, confidence: 0, error: `cannot locate the merchant "${store}": give its domain (e.g. allbirds.com)`, reason: `cannot locate the merchant "${store}": give its domain (e.g. allbirds.com)` }];
   const pol = await fetchPolicy(origin, get);
-  if (!pol) return [422, { ...base, retailer: new URL(origin).host, verified: false, sources: [], returnable: null, confidence: 0, error: `no published return policy found at ${new URL(origin).host}`, reason: `no published return policy found at ${new URL(origin).host}` }];
+  if (!pol) {
+    const why = hostBlocked?.(origin) ? `return policy not read: ${hostBlocked(origin)}` : `no published return policy found at ${new URL(origin).host}`;
+    return [422, { ...base, retailer: new URL(origin).host, verified: false, sources: [], returnable: null, confidence: 0, error: why, reason: why }];
+  }
   const q = readQuestion(question);
   const f = facts(pol.text);
   const d = decide(f, q);
@@ -186,6 +246,9 @@ export async function returnPolicy(body, { get, storeOrigin }) {
   const summary = [
     f.no_returns.length ? 'No change-of-mind returns: only damaged or faulty items' : null,
     d.return_window_days != null ? `${f.no_returns.length && !q.faulty ? 'Window for damaged or faulty items only' : 'Return window'}: ${d.return_window_days} ${d.window_unit}${d.window_counts_from ? ` from ${d.window_counts_from}` : ''}` : null,
+    ...f.windows.filter(w => !w.faulty && d.return_window_days != null && w.days < d.return_window_days && /\b(items?|products?|phones?|electronics|purchases?|sold by)\b/i.test(w.sentence) && !PROC_ONLY.test(w.sentence) && !/\b(extra|additional|more|longer|up to \d+ days if)\b/i.test(w.sentence))
+      .filter((w, i, a) => a.findIndex(x => x.days === w.days) === i).slice(0, 2)
+      .map(w => `Shorter window for some items: ${w.days} ${w.working ? 'working' : 'calendar'} days ("${w.sentence.slice(0, 160)}")`),
     fw && !q.faulty && fw.days !== d.return_window_days ? `Faulty or damaged items: ${fw.days} ${fw.working ? 'working' : 'calendar'} days` : null,
     d.return_fee ? `Return fee: ${d.return_fee}, deducted from the refund` : null,
     `Restocking fee: ${d.restocking_fee || 'none stated in the policy'}`,
@@ -198,4 +261,5 @@ export async function returnPolicy(body, { get, storeOrigin }) {
     verified, sources: [pol.url], item: { days_since: q.days, counted_from: q.since, opened: q.opened, faulty: q.faulty },
     policy_url: pol.url, policy_updated_at: pol.updated_at, method: pol.method }];
 }
+const PROC_ONLY = /\b(refunds? (to|usually|typically)|take up to|show on)\b/i;
 const isUrlLike = s => /^https?:\/\//i.test(String(s || '').trim());
