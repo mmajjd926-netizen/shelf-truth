@@ -61,6 +61,8 @@ const norm = s => decode(s).toLowerCase().replace(/['\u2019]/g, '').replace(/(\d
 const stem = t => t.length > 3 && /[a-z]s$/.test(t) && !/(ss|us|is)$/.test(t) && !/^\d/.test(t) ? t.slice(0, -1) : t;
 const tokens = s => norm(s).split(' ').filter(t => t && !STOP.has(t)).map(stem);
 const STOP = new Set(['the', 'a', 'an', 'and', 'with', 'for', 'of', 'in', 'on', 'by', 'to', 'buy', 'price', 'new']);
+// Words that describe a spec ("2GB RAM", "8GB memory") but rarely appear in product titles.
+const FILLER = new Set(['ram', 'memory', 'storage', 'version', 'edition', 'colour', 'color']);
 const SPEC = /^\d+(\.\d+)?(gb|tb|mb|ml|l|kg|g|mm|cm|m|in|inch|w|v|mah|pack|pcs|x)$/; // tokens that pick a variant
 
 function score(queryToks, text) {
@@ -123,7 +125,7 @@ function pickVariant(p, { variantId, sku, text, size }) {
 // A search hit counts only if every word of the request that is not a variant spec (8GB, 500ml) is in its title.
 // Among those, the title with the fewest extra words wins ("Raspberry Pi Pico 2" beats "Breadboard Kit for Raspberry Pi Pico").
 function bestProduct(results, query) {
-  const q = tokens(query); const need = q.filter(t => !SPEC.test(t));
+  const q = tokens(query); const need = q.filter(t => !SPEC.test(t) && !FILLER.has(t));
   const ok = results.map(r => {
     const tt = new Set(tokens(`${r.title} ${r.handle?.replace(/-/g, ' ')}`));
     if (!need.every(t => tt.has(t))) return null;
@@ -179,6 +181,9 @@ async function viaShopify(origin, { url, text, sku, size }) {
     if (sku) p = await shopifyBySku(origin, sku);
     if (!p) {
       let best = bestProduct(await shopifySearch(origin, sku || text), sku || text);
+      // Store search often finds nothing for "Raspberry Pi 4 Model B (2GB RAM)": retry with the model words only.
+      const core = !sku && tokens(text).filter(t => !SPEC.test(t) && !FILLER.has(t)).join(' ');
+      if (!best && core && core !== tokens(text).join(' ')) best = bestProduct(await shopifySearch(origin, core), text);
       if (!best) best = bestProduct((await catalogue(origin)).items, sku || text);
       if (best) { handle = best.handle; p = await shopifyProduct(origin, handle); }
     }
