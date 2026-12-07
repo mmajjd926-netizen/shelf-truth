@@ -10,7 +10,7 @@ description: >-
   that publishes schema.org Product offers. Give a product URL (a ?variant= id is honoured), or a name plus the
   store's domain, or a SKU. When the request does not say which variant (1GB or 8GB, 500 ml or 1 l), it answers
   null with the list of variants instead of guessing.
-base_url: https://concerns-metal-swaziland-visitors.trycloudflare.com
+base_url: https://investors-ceramic-gave-coated.trycloudflare.com
 endpoints:
   - path: /shelf-price
     external_path: /v1/shelf-price
